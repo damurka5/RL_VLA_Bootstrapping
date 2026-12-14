@@ -26,6 +26,11 @@ def configure_camera_scene(
     if min(width, height) < 4:
         raise ValueError("The CDPR lens remap needs at least four pixels per axis.")
 
+    # The dark rails are decorative capsules over the white finger surfaces.
+    for geom in spec.geoms:
+        if geom.name.startswith(("finger_l_", "finger_r_")) and "_edge_" in geom.name:
+            spec.delete(geom)
+
     spec.body("ee_platform").add_geom(
         name="gripper_white_cylinder",
         type=mujoco.mjtGeom.mjGEOM_CYLINDER,

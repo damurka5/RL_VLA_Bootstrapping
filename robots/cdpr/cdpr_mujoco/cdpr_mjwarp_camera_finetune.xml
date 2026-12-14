@@ -3,10 +3,11 @@
   <!-- The CDPR backend applies these lens profiles before compiling the model. -->
   <custom>
     <!-- Camera local pos (m), quat (wxyz), fx fy cx cy for 640x480,
-         then OpenCV k1 k2 p1 p2 k3. Overview is relative to world Z=0.15 m. -->
+         then OpenCV k1 k2 p1 p2 k3. The overview sits 0.505 m above the
+         work surface and points along +Y with a 27.87-degree downward pitch. -->
     <numeric name="cdpr_lens_overview"
              data="-0.003064227 -0.671298396 0.654767753
-                   0.855917773 0.515161707 -0.029458204 0.033843705
+                   0.8565866158 0.5160032651 0 0
                    626.818321932 626.818321932 319.5 239.5
                    -0.234139199 -0.000099397 0 0 0"/>
     <!-- Lens tucked below the front mount, relative to camera_body. -->
