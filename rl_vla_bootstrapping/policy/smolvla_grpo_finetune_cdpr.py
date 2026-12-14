@@ -2781,12 +2781,6 @@ class SmolVLAGRPOTrainer:
         exactly.
         """
 
-        if self.latent_likelihood:
-            raise RuntimeError(
-                "Weights-only warm start is ambiguous under the latent likelihood: "
-                "use --legacy-init-checkpoint to convert a legacy checkpoint, or "
-                "--resume-checkpoint to continue one of this run's checkpoints."
-            )
         try:
             payload = torch.load(
                 Path(checkpoint_path), map_location=self.device, weights_only=False
@@ -2803,6 +2797,12 @@ class SmolVLAGRPOTrainer:
                 f"{checkpoint_policy_architecture(payload)!r}; this run is "
                 f"{self.policy_architecture!r}."
             )
+        source_likelihood = checkpoint_action_likelihood(payload)
+        if self.latent_likelihood and source_likelihood != self.action_likelihood:
+            raise RuntimeError(
+                f"Warm-start checkpoint {checkpoint_path} uses "
+                f"{source_likelihood!r}, expected {self.action_likelihood!r}."
+            )
         policy_state = payload["policy"]
         info: dict[str, float] = {}
         if expand_vision_columns:
@@ -2812,6 +2812,8 @@ class SmolVLAGRPOTrainer:
         self._unwrap(self.actor).load_state_dict(policy_state)
         lora_state = payload.get("vla_lora")
         runtime = getattr(self, "vla_runtime", None)
+        if self.latent_likelihood and set(lora_state or {}) != set(self._vla_lora_state_dict() or {}):
+            raise RuntimeError("Warm-start LoRA layout differs from the attached policy.")
         if lora_state:
             if runtime is None:
                 raise RuntimeError(
@@ -2823,6 +2825,14 @@ class SmolVLAGRPOTrainer:
         self.gradient_step = 0
         self.loaded_extra_state = {}
         self.bootstrap_source = "grpo_warmstart_weights"
+        if self.latent_likelihood:
+            self.lineage = {
+                "init_mode": "warm_start",
+                "source_checkpoint": str(Path(checkpoint_path).resolve()),
+                "source_global_step": int(payload.get("global_step", 0)),
+                "source_checkpoint_lineage": payload.get("lineage"),
+            }
+            self._arm_reference_guard()
         return info
 
     def initialize_from_legacy_checkpoint(

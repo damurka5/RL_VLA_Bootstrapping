@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -230,6 +231,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
     )
     parser.add_argument("--distractors", nargs="*", default=[])
+    parser.add_argument("--texture-id", type=int, choices=range(7))
+    parser.add_argument("--gripper-shade", type=float)
     parser.add_argument(
         "--yaw-calibration",
         type=Path,
@@ -282,6 +285,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         config=config,
         split_weights=weights,
     )
+    if args.gripper_shade is not None and not 0.0 <= args.gripper_shade <= 1.0:
+        parser.error("--gripper-shade must be in [0, 1].")
+    if args.texture_id is not None or args.gripper_shade is not None:
+        scenes = [
+            replace(
+                scene,
+                texture_id=scene.texture_id if args.texture_id is None else args.texture_id,
+                shade=scene.shade if args.gripper_shade is None else args.gripper_shade,
+            )
+            for scene in scenes
+        ]
     payload = manifest_payload(
         scenes,
         config=config,

@@ -336,12 +336,15 @@ class HeadlessCDPRSimulation:
         self.gripper_surface_shade = float(np.clip(float(shade), 0.0, 1.0))
         return self._apply_gripper_surface_shade()
 
-    def initialize(self):
+    def initialize(self, *, model=None):
         if self.model is not None or self.data is not None or self.context is not None:
             self.cleanup()
 
         self.offwidth, self.offheight, self._offscreen_samples_key = _offscreen_config_from_env()
-        if get_compiled_model is not None:
+        if model is not None:
+            self.model = model
+            self.model_cache_event = {}
+        elif get_compiled_model is not None:
             self.model, cache_event = get_compiled_model(
                 self.xml_path,
                 enabled=self.use_model_cache,

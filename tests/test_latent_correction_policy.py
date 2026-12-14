@@ -171,6 +171,28 @@ class InitializationTests(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
+    def test_latent_warm_start_restores_weights_with_fresh_training_state(self):
+        source, _ = converted(self.root, POLICY_ARCHITECTURE_LEGACY, self.legacy_path)
+        states, priors = inputs(16, 77)
+        run_update(source, latent_records(source, states, priors, seed=13, advantage_seed=17), seed=19)
+        self.assertTrue(source.optimizer.state)
+        checkpoint = source.save(
+            global_step=60025885, args=source.args, extra_state={"update_index": 99},
+        )
+
+        target = make_trainer(latent_args(POLICY_ARCHITECTURE_LEGACY), self.root / "camera")
+        target.vla_runtime = FakeLoRARuntime(1234)
+        target.load_weights_only(checkpoint)
+
+        self.assertTrue(torch.equal(flat(target.actor), flat(source.actor)))
+        source_lora = source._vla_lora_state_dict()
+        target_lora = target._vla_lora_state_dict()
+        self.assertTrue(all(torch.equal(target_lora[name], value) for name, value in source_lora.items()))
+        self.assertEqual(target.gradient_step, 0)
+        self.assertFalse(target.optimizer.state)
+        self.assertEqual(target.loaded_extra_state, {})
+        self.assertEqual(target.lineage["source_global_step"], 60025885)
+
     def test_converted_means_equal_legacy_means_exactly(self):
         legacy_actor = self.legacy._unwrap(self.legacy.actor)
         candidate_actor = self.candidate._unwrap(self.candidate.actor)

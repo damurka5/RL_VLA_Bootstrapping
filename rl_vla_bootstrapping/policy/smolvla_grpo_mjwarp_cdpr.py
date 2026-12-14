@@ -1875,20 +1875,17 @@ def main(argv: Sequence[str] | None = None) -> None:
         legacy_init_checkpoint = str(
             getattr(args, "legacy_init_checkpoint", None) or ""
         ).strip()
+        warmstart_checkpoint = os.environ.get(
+            "RLVLA_SMOLVLA_WARMSTART_CHECKPOINT", ""
+        ).strip()
         if latent_likelihood:
             if update_vla_lora:
                 raise SystemExit("The latent likelihood requires frozen LoRA updates off.")
-            if os.environ.get("RLVLA_SMOLVLA_WARMSTART_CHECKPOINT", "").strip():
+            initializers = (legacy_init_checkpoint, args.resume_checkpoint, warmstart_checkpoint)
+            if sum(bool(checkpoint) for checkpoint in initializers) != 1:
                 raise SystemExit(
-                    "RLVLA_SMOLVLA_WARMSTART_CHECKPOINT is ambiguous under the latent "
-                    "likelihood; use --legacy-init-checkpoint (conversion) or "
-                    "--resume-checkpoint (continue)."
-                )
-            if bool(legacy_init_checkpoint) == bool(args.resume_checkpoint):
-                raise SystemExit(
-                    "The latent-likelihood pilot needs exactly one initializer: "
-                    "--legacy-init-checkpoint (conversion, step 0) or "
-                    "--resume-checkpoint (continue a pilot checkpoint)."
+                    "Set one latent-likelihood initializer: --legacy-init-checkpoint, "
+                    "--resume-checkpoint, or RLVLA_SMOLVLA_WARMSTART_CHECKPOINT."
                 )
             if getattr(args, "optimizer_lr_override", None) is None:
                 raise SystemExit(
@@ -1903,9 +1900,6 @@ def main(argv: Sequence[str] | None = None) -> None:
         # not, NaN when it could not be read. Logged every update so the answer
         # is in the event file rather than in someone's memory of the launch.
         started_from_sft = 0.0
-        warmstart_checkpoint = os.environ.get(
-            "RLVLA_SMOLVLA_WARMSTART_CHECKPOINT", ""
-        ).strip()
         if warmstart_checkpoint and not args.resume_checkpoint:
             resolved_warmstart = _resolve_checkpoint(warmstart_checkpoint)
             # RLVLA_SMOLVLA_EXPAND_VISION_COLUMNS=1 accepts a checkpoint whose
@@ -2078,7 +2072,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             protocol = {
                 "policy_architecture": trainer.policy_architecture,
                 "action_likelihood": trainer.action_likelihood,
-                "init_mode": "resume" if args.resume_checkpoint else "legacy_conversion",
+                "init_mode": "resume" if args.resume_checkpoint else trainer.lineage.get("init_mode"),
                 "lineage": dict(trainer.lineage),
                 "pilot_global_step_at_start": int(global_step),
                 "pilot_counters_at_start": dict(pilot_counters),

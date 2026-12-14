@@ -227,7 +227,7 @@ printf 'command:'; printf ' %q' "${train_cmd[@]}"; printf '\n'
 [[ "$DRY_RUN" == "1" ]] && exit 0
 
 "${python_cmd[@]}" - "$INIT_CHECKPOINT" "$SCENES" "$RUN_DIR/launch_provenance.json" "$MAX_UPDATES" "$MAX_TRAIN_STEPS" "$INIT_MODE" "$CONFIG" "$PPO_EPOCHS" "$LR_OVERRIDE" "$PRIOR_NOISE_SCALE" "$ANCHOR_BANK" "$ANCHOR_REFERENCE" "$ANCHOR_COEF" "$ANCHOR_BATCH" "$ANCHOR_STAGES" <<'PYPROVENANCE'
-import hashlib, json, pathlib, subprocess, sys
+import hashlib, json, os, pathlib, subprocess, sys
 (checkpoint, scenes, output, updates, steps, mode, config, ppo_epochs, lr_override, prior_noise,
  anchor_bank, anchor_reference, anchor_coef, anchor_batch, anchor_stages) = sys.argv[1:]
 def digest(path):
@@ -243,6 +243,9 @@ record = {"init_mode": mode, "checkpoint": str(pathlib.Path(checkpoint).resolve(
           "max_updates": int(updates), "max_train_steps": int(steps),
           "reward_protocol": "three_stage_accessible_v5_full_task_bonus", "termination_protocol": "wrong_place_requires_held_lift", "outcome_protocol": "independent_strict_full_task_v1",
           "lora_updates_enabled": False}
+fixed_scene_xml = os.environ.get("RLVLA_CDPR_FIXED_SCENE_XML")
+if fixed_scene_xml:
+    record["fixed_scene_xml"] = str(pathlib.Path(fixed_scene_xml).resolve())
 record["reference_anchor"] = None if not anchor_bank else {
     "bank": str(pathlib.Path(anchor_bank).resolve()), "bank_sha256": digest(anchor_bank),
     "reference": str(pathlib.Path(anchor_reference).resolve()), "reference_sha256": digest(anchor_reference),

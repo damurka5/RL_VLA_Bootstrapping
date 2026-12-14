@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -69,6 +71,11 @@ def load_project_config(config_path: str | Path) -> ProjectConfig:
     else:
         raise ValueError(f"Unsupported config format: {path.suffix}")
 
+    simulator = SimulatorSpec.from_mapping(raw.get("simulator"))
+    scene_override = os.environ.get("RLVLA_CDPR_FIXED_SCENE_XML", "").strip()
+    if scene_override and simulator.backend == "mjlab_mjwarp":
+        simulator = replace(simulator, fixed_scene_xml=scene_override)
+
     return ProjectConfig(
         config_path=path,
         project=ProjectSpec.from_mapping(raw.get("project")),
@@ -78,7 +85,7 @@ def load_project_config(config_path: str | Path) -> ProjectConfig:
         embodiment=EmbodimentSpec.from_mapping(raw.get("embodiment")),
         task=TaskSpec.from_mapping(raw.get("task")),
         simulation=SceneBuilderSpec.from_mapping(raw.get("simulation")),
-        simulator=SimulatorSpec.from_mapping(raw.get("simulator")),
+        simulator=simulator,
         policy=PolicySpec.from_mapping(raw.get("policy")),
         training=TrainingSpec.from_mapping(raw.get("training")),
         evaluation=EvaluationSpec.from_mapping(raw.get("evaluation")),

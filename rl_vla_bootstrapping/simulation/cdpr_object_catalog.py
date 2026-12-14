@@ -649,7 +649,9 @@ def _configure_variant_spec(spec: object, variant: ObjectVariant) -> None:
         body.explicitinertial = True
 
 
-def compile_catalog_variant_models(mujoco: object, xml_path: Path) -> dict[str, object]:
+def compile_catalog_variant_models(
+    mujoco: object, xml_path: Path, *, base_spec: object | None = None
+) -> dict[str, object]:
     """Compile fixed-topology models for every visual/collider variant.
 
     Per-world switching copies one visual mesh reference plus primitive size
@@ -657,10 +659,11 @@ def compile_catalog_variant_models(mujoco: object, xml_path: Path) -> dict[str, 
     """
 
     validate_object_assets(xml_path)
-    resolved_xml = str(Path(xml_path).resolve())
+    if base_spec is None:
+        base_spec = mujoco.MjSpec.from_file(str(Path(xml_path).resolve()))
     compiled: dict[str, object] = {}
     for catalog in ACTIVE_CDPR_CATALOGS:
-        spec = mujoco.MjSpec.from_file(resolved_xml)
+        spec = base_spec.copy()
         _configure_variant_spec(spec, OBJECT_VARIANTS[catalog])
         compiled[catalog] = spec.compile()
     return compiled

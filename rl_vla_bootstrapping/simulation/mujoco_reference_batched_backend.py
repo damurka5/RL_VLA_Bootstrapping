@@ -22,6 +22,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from .cdpr_camera_scene import configure_camera_scene, distort_rgb
 from .cdpr_backend import (
     CDPRBackendConfig,
     CDPRFingerContactBatch,
@@ -87,6 +88,13 @@ class MujocoReferenceBatchedBackend(CDPRSimulatorBackend):
         if not resolved.exists():
             raise FileNotFoundError(f"CDPR MJCF does not exist: {resolved}")
         self.xml_path = resolved
+        base_spec = mj.MjSpec.from_file(str(resolved))
+        self._camera_grids = {
+            name: torch.from_numpy(grid).unsqueeze(0)
+            for name, grid in configure_camera_scene(
+                mj, base_spec, config.render_width, config.render_height
+            ).items()
+        }
 
         self.sims: list[Any] = []
         for _ in range(int(config.worlds_per_rank)):
@@ -97,7 +105,7 @@ class MujocoReferenceBatchedBackend(CDPRSimulatorBackend):
                 timestep=0.002,
                 render_enabled=False,
             )
-            sim.initialize()
+            sim.initialize(model=base_spec.compile() if self._camera_grids else None)
             self.sims.append(sim)
 
         model = self.sims[0].model
@@ -187,7 +195,7 @@ class MujocoReferenceBatchedBackend(CDPRSimulatorBackend):
                     sim.model.geom_sameframe[geom] = 0
             sim.model.opt.disableflags |= int(mj.mjtDisableBit.mjDSBL_MIDPHASE)
 
-        self._catalog_models = compile_catalog_variant_models(mj, resolved)
+        self._catalog_models = compile_catalog_variant_models(mj, resolved, base_spec=base_spec)
         self._catalog_ids = np.full((self.worlds_per_rank, 4), INACTIVE_CATALOG_ID, dtype=np.int64)
         self._object_rest_height = np.zeros((self.worlds_per_rank, 4), dtype=np.float32)
 
@@ -740,7 +748,12 @@ class MujocoReferenceBatchedBackend(CDPRSimulatorBackend):
         for camera in CAMERA_NAMES:
             renderer.update_scene(sim.data, camera=camera, scene_option=self._scene_option)
             renderer.scene.flags[self.mj.mjtRndFlag.mjRND_SKYBOX] = 1
-            frames[camera] = np.asarray(renderer.render(), dtype=np.uint8).copy()
+            frame = np.asarray(renderer.render(), dtype=np.uint8)
+            if camera in self._camera_grids:
+                rgb = self.torch.from_numpy(frame.copy()).permute(2, 0, 1)[None].float()
+                rgb = distort_rgb(rgb, self._camera_grids[camera])
+                frame = rgb[0].permute(1, 2, 0).round().byte().numpy()
+            frames[camera] = frame.copy()
         return frames
 
     def render_policy_cameras(self) -> CDPRRenderBatch:

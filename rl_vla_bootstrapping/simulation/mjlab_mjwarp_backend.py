@@ -15,6 +15,7 @@ from .cdpr_backend import (
     CDPRSimulatorBackend,
     SimulatorDependencyError,
 )
+from .cdpr_camera_scene import configure_camera_scene, distort_rgb
 from .cdpr_object_catalog import (
     ACTIVE_CDPR_CATALOGS,
     ACTIVE_EMBODIMENT,
@@ -241,8 +242,12 @@ class MJLabMJWarpCDPRBackend(CDPRSimulatorBackend):
         xml_path = Path(config.xml_path or "").expanduser().resolve()
         validate_object_assets(xml_path)
         self._object_assets_sha256 = object_assets_sha256(xml_path)
+        base_spec = self.mujoco.MjSpec.from_file(str(xml_path))
+        self._camera_grids = configure_camera_scene(
+            self.mujoco, base_spec, config.render_width, config.render_height
+        )
         self._catalog_reference_models = compile_catalog_variant_models(
-            self.mujoco, xml_path
+            self.mujoco, xml_path, base_spec=base_spec
         )
         self._default_catalog = ACTIVE_CDPR_CATALOGS[0]
         self.host_model = self._catalog_reference_models[self._default_catalog]
@@ -992,6 +997,10 @@ class MJLabMJWarpCDPRBackend(CDPRSimulatorBackend):
             )
             self._overview_rgb = self.wp.to_torch(self._overview_rgb_wp)
             self._wrist_rgb = self.wp.to_torch(self._wrist_rgb_wp)
+        self._camera_grid_tensors = {
+            name: self.torch.as_tensor(grid, device=self._device).unsqueeze(0)
+            for name, grid in self._camera_grids.items()
+        }
 
     def _normalize_world_indices(self, world_indices: Any) -> Any:
         indices = self.torch.as_tensor(
@@ -1444,6 +1453,9 @@ class MJLabMJWarpCDPRBackend(CDPRSimulatorBackend):
             raise RuntimeError("MJWarp camera tensors left the rank-local GPU.")
         if overview.dtype != self.torch.float32 or wrist.dtype != self.torch.float32:
             raise RuntimeError("MJWarp RGB output must be normalized float32.")
+        if self._camera_grid_tensors:
+            overview = distort_rgb(overview, self._camera_grid_tensors["overview"])
+            wrist = distort_rgb(wrist, self._camera_grid_tensors["ee_camera"])
         return CDPRRenderBatch(overview=overview, wrist=wrist)
 
     def render_world(self, world: int) -> dict[str, np.ndarray]:
