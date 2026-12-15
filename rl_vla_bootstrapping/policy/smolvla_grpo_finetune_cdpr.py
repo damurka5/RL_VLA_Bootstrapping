@@ -2821,6 +2821,8 @@ class SmolVLAGRPOTrainer:
                     "attached; re-run with matching --train-vla-lora settings."
                 )
             runtime.policy.load_state_dict(lora_state, strict=False)
+            if self.latent_likelihood:
+                self.freeze_vla_lora()
         # Fresh training state: step 0, empty curriculum, no optimizer carry-over.
         self.gradient_step = 0
         self.loaded_extra_state = {}

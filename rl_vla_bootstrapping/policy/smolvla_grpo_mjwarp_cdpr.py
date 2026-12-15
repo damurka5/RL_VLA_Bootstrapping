@@ -1892,8 +1892,6 @@ def main(argv: Sequence[str] | None = None) -> None:
                     "The latent-likelihood pilot sets its learning rate explicitly; "
                     "pass --optimizer-lr-override (LR_OVERRIDE in the launcher)."
                 )
-            if train_vla_lora:
-                trainer.freeze_vla_lora()
         simulator_metadata = _runtime_metadata(args, backend)
         global_step = 0
         # 1.0 when the starting policy came through sil_sft, 0.0 when it did

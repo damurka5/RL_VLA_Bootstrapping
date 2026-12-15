@@ -182,6 +182,7 @@ class InitializationTests(unittest.TestCase):
 
         target = make_trainer(latent_args(POLICY_ARCHITECTURE_LEGACY), self.root / "camera")
         target.vla_runtime = FakeLoRARuntime(1234)
+        target.freeze_vla_lora()
         target.load_weights_only(checkpoint)
 
         self.assertTrue(torch.equal(flat(target.actor), flat(source.actor)))
@@ -192,6 +193,16 @@ class InitializationTests(unittest.TestCase):
         self.assertFalse(target.optimizer.state)
         self.assertEqual(target.loaded_extra_state, {})
         self.assertEqual(target.lineage["source_global_step"], 60025885)
+
+        records = latent_records(target, states, priors, seed=23, advantage_seed=29)
+        metrics = run_update(target, records, seed=31)
+        self.assertGreater(metrics["optimizer_steps"], 0.0)
+        self.assertEqual(metrics["policy/lora_max_abs_change"], 0.0)
+        lora_params = target._lora_named_parameters()
+        self.assertFalse(any(param.requires_grad for param in lora_params.values()))
+        with torch.no_grad():
+            next(iter(lora_params.values())).add_(0.25)
+        self.assertGreater(target.lora_max_abs_change(), 0.0)
 
     def test_converted_means_equal_legacy_means_exactly(self):
         legacy_actor = self.legacy._unwrap(self.legacy.actor)
