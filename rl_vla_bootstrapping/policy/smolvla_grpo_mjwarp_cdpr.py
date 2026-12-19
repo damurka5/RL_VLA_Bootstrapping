@@ -30,6 +30,7 @@ except Exception:  # pragma: no cover - the pinned MJLab env includes tqdm.
 
 from rl_vla_bootstrapping.core.config import load_project_config
 from rl_vla_bootstrapping.policy.mjwarp_rank_local_collector import (
+    CAMERA_VIEWS,
     BatchedReverseFrontierResetter,
     GroupedFullTaskSceneResetter,
     RankLocalCurriculum,
@@ -44,6 +45,7 @@ from rl_vla_bootstrapping.policy.early_stopping import (
 )
 from rl_vla_bootstrapping.policy.rank_local_grpo import (
     RankLocalGroupLayout,
+    normalized_stage_loss_mass,
     synchronize_equal_ddp_schedule,
 )
 from rl_vla_bootstrapping.policy.smolvla_cdpr import load_smolvla_runtime
@@ -719,6 +721,7 @@ def _run_gpu_validation(
     force_uncaught_container: bool = False,
     episodes_per_instruction: int | None = None,
     metric_prefix: str = "validation",
+    camera_view_id: int = 0,
 ) -> dict[str, float]:
     """Evaluate fixed held-out scenes while preserving the training RNG.
 
@@ -749,6 +752,7 @@ def _run_gpu_validation(
     validation_seed = int(args.validation_seed) + int(rank) * 1_000_003
     was_training = bool(trainer.actor.training)
     trainer.actor.eval()
+    camera_kwargs = {"camera_view_id": camera_view_id} if camera_view_id else {}
     try:
         with torch.random.fork_rng(devices=fork_devices):
             torch.manual_seed(validation_seed)
@@ -758,6 +762,7 @@ def _run_gpu_validation(
                 collector.validate_round(
                     round_index=round_index,
                     force_uncaught_container=bool(force_uncaught_container),
+                    **camera_kwargs,
                 )
                 for round_index in range(round_count)
             ]
@@ -1650,6 +1655,7 @@ def _runtime_metadata(args: Any, backend: Any) -> dict[str, Any]:
                 "cumulative selected environment actions summed across ranks"
             ),
             "smolvla_precision": str(args.mixed_precision),
+            "camera_dropout_per_view": float(args.camera_dropout_per_view),
             "smolvla_inference_microbatch_size": int(
                 args.smolvla_inference_microbatch_size
             ),
@@ -1658,8 +1664,24 @@ def _runtime_metadata(args: Any, backend: Any) -> dict[str, Any]:
     return metadata
 
 
+def apply_three_stage_experiment(args: Any) -> None:
+    """Apply launcher overrides to the shared three-stage run config."""
+    args.camera_dropout_per_view = float(os.environ.get("RLVLA_SMOLVLA_CAMERA_DROPOUT_PER_VIEW", "0"))
+    if not 0.0 <= args.camera_dropout_per_view < 0.5:
+        raise ValueError("Per-view camera dropout must be in [0, 0.5).")
+    args.camera_ablation_eval_only = _flag_env("RLVLA_SMOLVLA_CAMERA_ABLATION_EVAL_ONLY")
+    stage_weights = os.environ.get("RLVLA_SMOLVLA_THREE_STAGE_STAGE_LOSS_WEIGHTS")
+    if (args.camera_dropout_per_view or args.camera_ablation_eval_only or stage_weights) and not args.three_stage_sparse_credit:
+        raise ValueError("These camera and pickup experiments require three-stage credit.")
+    if stage_weights:
+        args.three_stage_stage_loss_weights = list(normalized_stage_loss_mass(
+            [float(weight) for weight in stage_weights.split(",")]
+        ))
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
+    apply_three_stage_experiment(args)
     if str(args.simulator_backend) != "mjlab_mjwarp":
         raise SystemExit(
             "This entrypoint requires --simulator-backend mjlab_mjwarp. "
@@ -2333,6 +2355,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             trainer=trainer,
             resetter=resetter,
             layout=layout,
+            camera_dropout_per_view=args.camera_dropout_per_view,
             actions_per_policy_decision=int(args.replan_every),
             smolvla_microbatch_size=int(args.smolvla_inference_microbatch_size),
             normalize_advantage=bool(args.grpo_normalize_group_advantage),
@@ -2541,6 +2564,21 @@ def main(argv: Sequence[str] | None = None) -> None:
         early_stop = EarlyStopRule(args)
         early_stop.load_state_dict(trainer.loaded_extra_state.get("early_stop"))
         early_stop_decision: dict[str, Any] | None = None
+        if args.camera_ablation_eval_only:
+            if validation_collector is None:
+                raise ValueError("Camera ablation needs held-out validation episodes.")
+            for view_id, name in enumerate(CAMERA_VIEWS):
+                metrics = _run_gpu_validation(
+                    args=args, collector=validation_collector, trainer=trainer,
+                    device=device, rank=dist_ctx.rank, world_size=dist_ctx.world_size,
+                    camera_view_id=view_id,
+                )
+                if dist_ctx.is_main:
+                    _append_jsonl(validation_path, {
+                        **metrics, "camera_view": name, "global_step": float(global_step),
+                    })
+                    _log(dist_ctx, f"[camera ablation] {name}: strict success={metrics['validation/success_rate']:.4f}")
+            return
         if three_stage_sparse_credit and validation_collector is not None:
             initial_validation = _run_gpu_validation(
                 args=args, collector=validation_collector, trainer=trainer,

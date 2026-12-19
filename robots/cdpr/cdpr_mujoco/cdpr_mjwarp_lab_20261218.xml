@@ -1,0 +1,22 @@
+<mujoco model="cdpr_mjwarp_lab_20261218">
+  <include file="cdpr_mjwarp_camera_finetune.xml"/>
+  <asset>
+    <texture name="cdpr_lab_checker" type="2d" file="textures/dec18_checker.png"/>
+  </asset>
+  <custom>
+    <!-- Match the overview framing and sloped rear edge in the saved RGB. -->
+    <numeric name="cdpr_lab_lens_overview"
+             data="-0.003064227 -0.671298396 0.654767753
+                   0.87421178 0.48458350 -0.01480536 0.02670959"/>
+    <!-- Provisional wrist pose from the taped mount and the saved checker view.
+         Position is relative to camera_body; the existing lens model is reused. -->
+    <numeric name="cdpr_lab_lens_ee_camera"
+             data="0 0.102 0.030
+                   0.94715340 -0.32000754 -0.00456894 0.02178862"/>
+  </custom>
+  <worldbody>
+    <geom name="lab_rear_screen" type="box" pos="0 0.500 0.52"
+          size="0.85 0.01 0.37" rgba="0.105 0.125 0.116 1"
+          contype="0" conaffinity="0" group="2"/>
+  </worldbody>
+</mujoco>

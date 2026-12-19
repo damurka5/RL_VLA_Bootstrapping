@@ -48,9 +48,46 @@ def configure_camera_scene(
     # UVs have a scale of 0.5 per metre, giving 24 cells per metre here.
     spec.material("mjwarp_desk_mat_1").texrepeat = [24.0, 24.0]
 
+    # The lab scene takes its desk colors and microtexture from the wrist frame.
+    # Materials and the rear screen are visual only.
+    if spec.texture("cdpr_lab_checker") is not None:
+        rgb_role = int(mujoco.mjtTextureRole.mjTEXROLE_RGB)
+        desk = spec.material("mjwarp_desk_mat_1")
+        desk.textures[rgb_role] = "cdpr_lab_checker"
+        mat = spec.geom("mjwarp_desk_surface_visual")
+        mat.material = desk.name
+        mat.pos = [0.0, -0.11, 0.1502]
+        mat.size = [0.55, 0.60, 0.001]
+        plate = spec.material("robocasa_plate_material")
+        plate.textures[rgb_role] = ""
+        plate.rgba = [0.28, 0.35, 0.39, 1.0]
+        plate.specular = 0.28
+        plate.shininess = 0.32
+        # Match the visible apple width to the existing collision diameter.
+        spec.mesh("robocasa_apple_visual_mesh").scale = [0.08, 0.08, 0.07]
+        # Represent the taller printed body above the palm without changing
+        # its inertial or contact geometry.
+        housing = spec.body("ee_platform")
+        for suffix, radius, half_height, center_z in (
+            ("body", 0.034, 0.037, 0.088),
+            ("rim", 0.043, 0.004, 0.122),
+            ("cap", 0.036, 0.014, 0.137),
+        ):
+            housing.add_geom(
+                name=f"lab_gripper_{suffix}", type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                size=[radius, half_height, 0.0], pos=[0.0, 0.0, center_z],
+                material="gripper_surface_material", group=1,
+                contype=0, conaffinity=0, mass=0.0,
+            )
+
     grids = {}
     for name, lens in zip(names, lenses):
         values = list(lens.data)
+        pose_override = spec.numeric(f"cdpr_lab_lens_{name}")
+        if pose_override is not None:
+            if len(pose_override.data) != 7:
+                raise ValueError(f"Expected a position and quaternion for {name}.")
+            values[:7] = pose_override.data
         fx, fy, cx, cy, k1, k2, p1, p2, k3 = values[7:]
         camera = spec.camera(name)
         camera.pos = values[:3]

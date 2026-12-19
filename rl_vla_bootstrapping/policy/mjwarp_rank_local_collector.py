@@ -16,6 +16,7 @@ from rl_vla_bootstrapping.policy.cdpr_staged_demonstrations import (
     release_opening_over_goal,
     student_instruction_text,
 )
+from rl_vla_bootstrapping.simulation.cdpr_backend import CDPRRenderBatch
 from rl_vla_bootstrapping.simulation.cdpr_batched_tasks import (
     ACTIVE_INSTRUCTION_TYPES,
     INSTRUCTION_TO_ID,
@@ -73,6 +74,24 @@ THREE_STAGE_APPROACH = 0
 THREE_STAGE_PICKUP = 1
 THREE_STAGE_PLACEMENT = 2
 THREE_STAGE_COUNT = 3
+
+CAMERA_VIEWS = ("both", "overview_only", "wrist_only")
+
+
+def sample_group_camera_views(torch: Any, *, groups: int, probability: float, seed: int) -> Any:
+    """Use a separate RNG so camera sampling leaves action noise paired."""
+    generator = torch.Generator(device="cpu").manual_seed(seed)
+    draws = torch.rand(groups, generator=generator, device="cpu")
+    return (draws < 2 * probability).long() + (draws < probability).long()
+
+
+def mask_policy_cameras(cameras: CDPRRenderBatch, view_ids: Any) -> CDPRRenderBatch:
+    """Keep both camera slots and mask at most one with black RGB."""
+    view_ids = view_ids.reshape(-1, 1, 1, 1)
+    return CDPRRenderBatch(
+        overview=cameras.overview.masked_fill(view_ids == 2, 0),
+        wrist=cameras.wrist.masked_fill(view_ids == 1, 0),
+    )
 
 # Target-y quartile edges (object world y at the start), identical to
 # tools/audit/summarize_kinematic_traces.py DEFAULT_Y_EDGES so training-time
@@ -3833,6 +3852,7 @@ class RankLocalMJWarpGRPOCollector:
         three_stage_full_task_bonus_achieved_negative_scale: float = 1.0,
         min_group_reward_std: float = 0.0,
         profile: bool = False,
+        camera_dropout_per_view: float = 0.0,
     ) -> None:
         layout.validate()
         self.active_only_inference = False  # opt-in bounded demonstration pilot
@@ -3841,6 +3861,9 @@ class RankLocalMJWarpGRPOCollector:
         self.trainer = trainer
         self.resetter = resetter
         self.layout = layout
+        self.camera_dropout_per_view = float(camera_dropout_per_view)
+        if not 0.0 <= self.camera_dropout_per_view < 0.5:
+            raise ValueError("Per-view camera dropout must be in [0, 0.5).")
         self.include_relative_target = bool(include_relative_target)
         # Apply the per-episode exploration offset only once the world holds the
         # object, so it cannot perturb the approach. See the gate in
@@ -4107,18 +4130,31 @@ class RankLocalMJWarpGRPOCollector:
         # uncaught-only approach gate a no-op and made the composed-fraction
         # quota classify nearly the whole bank as composed.
         caught_at_reset = reset.physical_grasp.detach().clone()
-        self._sample_generator.manual_seed(
+        round_seed = (
             self.resetter.base_seed
             + self.resetter.rank * 1_000_003
             + int(update_index) * 10_000_019
             + int(round_index) * 100_003
             + 71
         )
+        self._sample_generator.manual_seed(round_seed)
         self._sync_for_profile()
         reset_time = time.perf_counter() - reset_start
 
         worlds = int(self.layout.worlds_per_rank)
         group_size = int(self.layout.group_size)
+        world_camera_views = None
+        camera_metrics = {}
+        if self.camera_dropout_per_view:
+            group_camera_views = sample_group_camera_views(
+                torch, groups=self.layout.groups_per_rank,
+                probability=self.camera_dropout_per_view, seed=round_seed + 911,
+            )
+            camera_metrics = {
+                f"camera_groups/{name}_count": float((group_camera_views == view_id).sum())
+                for view_id, name in enumerate(CAMERA_VIEWS)
+            }
+            world_camera_views = group_camera_views.to(self.device).repeat_interleave(group_size)
         active = torch.ones(
             (worlds,), dtype=torch.bool, device=self.device
         )
@@ -4319,6 +4355,8 @@ class RankLocalMJWarpGRPOCollector:
             self._sync_for_profile()
             started = time.perf_counter()
             cameras = self.backend.render_policy_cameras()
+            if world_camera_views is not None:
+                cameras = mask_policy_cameras(cameras, world_camera_views)
             self._sync_for_profile()
             timings["render_time_s"] += time.perf_counter() - started
 
@@ -5208,6 +5246,7 @@ class RankLocalMJWarpGRPOCollector:
         metrics = {
             **timings,
             **three_stage_metrics,
+            **camera_metrics,
             **({} if latent_telemetry is None else latent_telemetry.metrics()),
             "reset_time_s": float(reset_time),
             "rollout_time_s": float(total_time),
@@ -5482,6 +5521,7 @@ class RankLocalMJWarpGRPOCollector:
         *,
         round_index: int,
         force_uncaught_container: bool = False,
+        camera_view_id: int = 0,
     ) -> ValidationRound:
         """Run one fixed-seed, inference-only validation batch on this GPU.
 
@@ -5516,6 +5556,11 @@ class RankLocalMJWarpGRPOCollector:
 
         worlds = int(self.layout.worlds_per_rank)
         group_size = int(self.layout.group_size)
+        world_camera_views = None
+        if camera_view_id:
+            world_camera_views = torch.full(
+                (worlds,), camera_view_id, dtype=torch.long, device=self.device,
+            )
         active = torch.ones(
             (worlds,), dtype=torch.bool, device=self.device
         )
@@ -5583,6 +5628,8 @@ class RankLocalMJWarpGRPOCollector:
                 self._sync_for_profile()
                 started = time.perf_counter()
                 cameras = self.backend.render_policy_cameras()
+                if world_camera_views is not None:
+                    cameras = mask_policy_cameras(cameras, world_camera_views)
                 self._sync_for_profile()
                 timings["validation/render_time_s"] += (
                     time.perf_counter() - started

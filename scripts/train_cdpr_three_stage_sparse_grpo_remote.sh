@@ -111,6 +111,7 @@ sys.path.insert(0, ".")
 from rl_vla_bootstrapping.core.commands import append_cli_arg
 from rl_vla_bootstrapping.core.config import load_project_config
 from rl_vla_bootstrapping.policy.smolvla_grpo_finetune_cdpr import parse_args
+from rl_vla_bootstrapping.policy.smolvla_grpo_mjwarp_cdpr import apply_three_stage_experiment
 from rl_vla_bootstrapping.simulation.cdpr_batched_tasks import sparse_binary_reward_requested
 from rl_vla_bootstrapping.simulation.cdpr_composition_scenes import read_manifest, select_split
 
@@ -127,6 +128,7 @@ if ppo_epochs:
 if lr_override:
     append_cli_arg(argv, "optimizer_lr_override", float(lr_override))
 args = parse_args(argv)
+apply_three_stage_experiment(args)
 print(f"[three-stage] optimization: ppo_epochs={args.ppo_epochs} "
       f"(config {section.get('ppo_epochs')}), learning_rate={args.learning_rate:g}, "
       f"optimizer_lr_override={args.optimizer_lr_override}")
@@ -243,6 +245,8 @@ record = {"init_mode": mode, "checkpoint": str(pathlib.Path(checkpoint).resolve(
           "max_updates": int(updates), "max_train_steps": int(steps),
           "reward_protocol": "three_stage_accessible_v5_full_task_bonus", "termination_protocol": "wrong_place_requires_held_lift", "outcome_protocol": "independent_strict_full_task_v1",
           "lora_updates_enabled": False}
+record["camera_dropout_per_view"] = float(os.environ.get("RLVLA_SMOLVLA_CAMERA_DROPOUT_PER_VIEW", "0"))
+record["camera_ablation_eval_only"] = os.environ.get("RLVLA_SMOLVLA_CAMERA_ABLATION_EVAL_ONLY") == "1"
 fixed_scene_xml = os.environ.get("RLVLA_CDPR_FIXED_SCENE_XML")
 if fixed_scene_xml:
     record["fixed_scene_xml"] = str(pathlib.Path(fixed_scene_xml).resolve())
@@ -253,7 +257,11 @@ record["reference_anchor"] = None if not anchor_bank else {
 try:
     import yaml
     rl_args = yaml.safe_load(open(config, encoding="utf-8"))["training"]["rl"]["args"]
-    record["stage_loss_weights"] = rl_args.get("three_stage_stage_loss_weights")
+    stage_weights_override = os.environ.get("RLVLA_SMOLVLA_THREE_STAGE_STAGE_LOSS_WEIGHTS")
+    record["stage_loss_weights"] = (
+        [float(weight) for weight in stage_weights_override.split(",")]
+        if stage_weights_override else rl_args.get("three_stage_stage_loss_weights")
+    )
     record["full_task_bonus"] = rl_args.get("three_stage_full_task_bonus", 0.0)
     record["full_task_bonus_achieved_negative_scale"] = rl_args.get(
         "three_stage_full_task_bonus_achieved_negative_scale", 1.0)

@@ -11,9 +11,12 @@ from rl_vla_bootstrapping.policy.mjwarp_rank_local_collector import (
     GroupedFullTaskSceneResetter,
     ThreeStageMilestones,
     advance_three_stage_milestones,
+    mask_policy_cameras,
+    sample_group_camera_views,
     stage_balanced_record_weights,
     three_stage_group_credit,
 )
+from rl_vla_bootstrapping.simulation.cdpr_backend import CDPRRenderBatch
 from rl_vla_bootstrapping.policy.smolvla_grpo_finetune_cdpr import (
     parse_args,
     torch,
@@ -26,6 +29,20 @@ def _args(*extra: str):
 
 @unittest.skipIf(torch is None, "torch is not installed")
 class ThreeStageSparseCreditTests(unittest.TestCase):
+    def test_camera_dropout_is_reproducible_and_masks_one_view_per_group(self):
+        args = {"groups": 1200, "probability": 0.20, "seed": 47}
+        modes = sample_group_camera_views(torch, **args)
+        self.assertTrue(torch.equal(modes, sample_group_camera_views(torch, **args)))
+        self.assertTrue(180 < int((modes == 1).sum()) < 300)
+        self.assertTrue(180 < int((modes == 2).sum()) < 300)
+        views = torch.tensor([0, 1, 2]).repeat_interleave(2)
+        original = CDPRRenderBatch(torch.ones(6, 3, 2, 2), torch.full((6, 3, 2, 2), 0.5))
+        masked = mask_policy_cameras(original, views)
+        self.assertEqual(masked.overview[:, 0, 0, 0].tolist(), [1, 1, 1, 1, 0, 0])
+        self.assertEqual(masked.wrist[:, 0, 0, 0].tolist(), [0.5, 0.5, 0, 0, 0.5, 0.5])
+        self.assertTrue(torch.equal(masked.aux, masked.wrist))
+        self.assertTrue(bool(original.overview.all() and original.wrist.all()))
+
     def test_parser_is_opt_in_and_rejects_the_legacy_split_together(self):
         self.assertFalse(_args().three_stage_sparse_credit)
         self.assertTrue(
