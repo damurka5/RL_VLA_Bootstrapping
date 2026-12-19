@@ -65,6 +65,14 @@ def configure_camera_scene(
         plate.shininess = 0.32
         # Match the visible apple width to the existing collision diameter.
         spec.mesh("robocasa_apple_visual_mesh").scale = [0.08, 0.08, 0.07]
+        # The lab wrist sees a shallow front edge below the fingers. The old
+        # visual palm mesh projects its bracket over the apple from this mount.
+        palm = spec.geom("palm")
+        palm.meshname = ""
+        palm.type = mujoco.mjtGeom.mjGEOM_BOX
+        palm.pos = [0.0, -0.008, -0.033]
+        palm.size = [0.055, 0.013, 0.012]
+        spec.site("ee_camera_marker").rgba = [0.0, 0.0, 0.0, 0.0]
         # Represent the taller printed body above the palm without changing
         # its inertial or contact geometry.
         housing = spec.body("ee_platform")
