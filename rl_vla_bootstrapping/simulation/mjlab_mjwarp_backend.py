@@ -404,6 +404,11 @@ class MJLabMJWarpCDPRBackend(CDPRSimulatorBackend):
         )
         self.finger_qadr = int(model.jnt_qposadr[self.finger_joint_id])
         self.finger_dofadr = int(model.jnt_dofadr[self.finger_joint_id])
+        right_finger_joint_id = _host_name_id(
+            mj, model, mj.mjtObj.mjOBJ_JOINT, "finger_r"
+        )
+        self.right_finger_qadr = int(model.jnt_qposadr[right_finger_joint_id])
+        self.right_finger_dofadr = int(model.jnt_dofadr[right_finger_joint_id])
         self.yaw_actuator_id = _host_name_id(
             mj, model, mj.mjtObj.mjOBJ_ACTUATOR, "act_ee_yaw"
         )
@@ -1800,10 +1805,12 @@ class MJLabMJWarpCDPRBackend(CDPRSimulatorBackend):
             raise ValueError("One normalized gripper reset opening is required per world.")
         opening = opening.clamp(0.0, 1.0)
         joint_min, joint_max = self._finger_limits
-        self._qpos[:, self.finger_qadr] = joint_min + opening * (
-            joint_max - joint_min
-        )
+        position = joint_min + opening * (joint_max - joint_min)
+        # Start with the one-to-one finger equality already satisfied.
+        self._qpos[:, self.finger_qadr] = position
+        self._qpos[:, self.right_finger_qadr] = position
         self._qvel[:, self.finger_dofadr] = 0.0
+        self._qvel[:, self.right_finger_dofadr] = 0.0
         ctrl_min, ctrl_max = self._gripper_ctrl_limits
         self._ctrl[:, self.gripper_actuator_id] = ctrl_min + opening * (
             ctrl_max - ctrl_min

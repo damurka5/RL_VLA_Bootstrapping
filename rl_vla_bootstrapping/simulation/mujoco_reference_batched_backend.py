@@ -142,6 +142,12 @@ class MujocoReferenceBatchedBackend(CDPRSimulatorBackend):
         yaw_joint = _name_id(mj, model, mj.mjtObj.mjOBJ_JOINT, "ee_yaw")
         self._yaw_qadr = int(model.jnt_qposadr[yaw_joint])
         self._yaw_dofadr = int(model.jnt_dofadr[yaw_joint])
+        finger_joints = [
+            _name_id(mj, model, mj.mjtObj.mjOBJ_JOINT, name)
+            for name in ("finger_l", "finger_r")
+        ]
+        self._finger_qadrs = model.jnt_qposadr[finger_joints]
+        self._finger_dofadrs = model.jnt_dofadr[finger_joints]
         self._yaw_limits = (
             (float(model.jnt_range[yaw_joint][0]), float(model.jnt_range[yaw_joint][1]))
             if bool(model.jnt_limited[yaw_joint])
@@ -496,10 +502,11 @@ class MujocoReferenceBatchedBackend(CDPRSimulatorBackend):
         opening = np.clip(opening, 0.0, 1.0)
         for world, sim in enumerate(self.sims):
             value = float(opening[world])
-            if sim.jnt_finger_l_qadr is not None:
-                sim.data.qpos[sim.jnt_finger_l_qadr] = sim.gripper_joint_min + value * (
-                    sim.gripper_joint_max - sim.gripper_joint_min
-                )
+            position = sim.gripper_joint_min + value * (
+                sim.gripper_joint_max - sim.gripper_joint_min
+            )
+            sim.data.qpos[self._finger_qadrs] = position
+            sim.data.qvel[self._finger_dofadrs] = 0.0
             sim.set_gripper(value)
             self.mj.mj_forward(sim.model, sim.data)
             self._controller_gripper[world] = value

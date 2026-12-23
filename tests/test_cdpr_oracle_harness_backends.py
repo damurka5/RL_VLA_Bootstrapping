@@ -183,6 +183,37 @@ class MJWarpHarnessAdapterTests(unittest.TestCase):
     test.
     """
 
+    def test_gripper_reset_places_both_fingers_before_forward(self):
+        from contextlib import nullcontext
+
+        import torch
+
+        from rl_vla_bootstrapping.simulation.mjlab_mjwarp_backend import (
+            MJLabMJWarpCDPRBackend,
+        )
+
+        opening = torch.tensor([0.622, 0.592])
+        stub = SimpleNamespace(
+            torch=torch, _device=torch.device("cpu"), worlds_per_rank=2,
+            _finger_limits=(0.0, 0.03), _gripper_ctrl_limits=(0.0, 0.03),
+            _qpos=torch.zeros((2, 4)), _qvel=torch.ones((2, 4)),
+            _ctrl=torch.zeros((2, 2)), _controller_gripper=torch.zeros(2),
+            finger_qadr=1, finger_dofadr=0,
+            right_finger_qadr=2, right_finger_dofadr=3, gripper_actuator_id=1,
+            wp=SimpleNamespace(ScopedDevice=lambda _device: nullcontext()),
+            model=None, data=None,
+        )
+
+        def forward(_model, _data):
+            torch.testing.assert_close(stub._qpos[:, 1], opening * 0.03)
+            torch.testing.assert_close(stub._qpos[:, 2], opening * 0.03)
+            torch.testing.assert_close(stub._qvel[:, [0, 3]], torch.zeros((2, 2)))
+
+        stub.mjw = SimpleNamespace(forward=forward)
+        MJLabMJWarpCDPRBackend.set_gripper_openings(stub, opening)
+        torch.testing.assert_close(stub._controller_gripper, opening)
+        torch.testing.assert_close(stub._ctrl[:, 1], opening * 0.03)
+
     def test_controller_state_matches_the_cpu_backend_contract(self):
         import numpy as np
         import torch
