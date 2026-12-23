@@ -1621,6 +1621,10 @@ def _synchronize_update_metrics_once(
         ):
             summed[key] /= float(world_size)
     add_three_stage_rates(summed)
+    for start in ("contact", "held"):
+        count = summed.get(f"hold_lift/{start}_start_count", 0.0)
+        if count:
+            summed[f"hold_lift/{start}_success_rate"] = summed[f"hold_lift/{start}_sustained_count"] / count
     if "valid_records" in summed:
         summed["filtered_record_fraction"] = summed.get("filtered_records", 0.0) / max(1.0, summed["valid_records"])
     for destination in ("", "plate_", "bowl_"):
@@ -1656,6 +1660,7 @@ def _runtime_metadata(args: Any, backend: Any) -> dict[str, Any]:
             ),
             "smolvla_precision": str(args.mixed_precision),
             "camera_dropout_per_view": float(args.camera_dropout_per_view),
+            "lab_hold_lift": bool(args.lab_hold_lift),
             "smolvla_inference_microbatch_size": int(
                 args.smolvla_inference_microbatch_size
             ),
@@ -1671,8 +1676,15 @@ def apply_three_stage_experiment(args: Any) -> None:
         raise ValueError("Per-view camera dropout must be in [0, 0.5).")
     args.camera_ablation_eval_only = _flag_env("RLVLA_SMOLVLA_CAMERA_ABLATION_EVAL_ONLY")
     stage_weights = os.environ.get("RLVLA_SMOLVLA_THREE_STAGE_STAGE_LOSS_WEIGHTS")
-    if (args.camera_dropout_per_view or args.camera_ablation_eval_only or stage_weights) and not args.three_stage_sparse_credit:
+    args.lab_hold_lift = _flag_env("RLVLA_SMOLVLA_LAB_HOLD_LIFT")
+    if (
+        args.camera_dropout_per_view or args.camera_ablation_eval_only or stage_weights or args.lab_hold_lift
+    ) and not args.three_stage_sparse_credit:
         raise ValueError("These camera and pickup experiments require three-stage credit.")
+    if args.lab_hold_lift and (
+        not args.include_wrist or args.camera_dropout_per_view or args.camera_ablation_eval_only
+    ):
+        raise ValueError("Lab hold-and-lift training requires both cameras throughout.")
     if stage_weights:
         args.three_stage_stage_loss_weights = list(normalized_stage_loss_mass(
             [float(weight) for weight in stage_weights.split(",")]
@@ -2324,6 +2336,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 backend=backend,
                 layout=layout,
                 scenes=train_scenes,
+                hold_lift_starts=args.lab_hold_lift,
                 horizon_decisions=int(args.three_stage_horizon_decisions),
                 base_seed=int(args.seed),
                 rank=dist_ctx.rank,
@@ -2389,6 +2402,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 args.three_stage_approach_max_object_displacement_m
             ),
             three_stage_lift_height_m=float(args.three_stage_lift_height_m),
+            three_stage_lift_hold_steps=4 if args.lab_hold_lift else 1,
             three_stage_full_task_bonus=float(
                 getattr(args, "three_stage_full_task_bonus", 0.0)
             ),

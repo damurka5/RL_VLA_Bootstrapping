@@ -137,6 +137,25 @@ class ThreeStageSparseCreditTests(unittest.TestCase):
         self.assertTrue(bool(state.picked_up[0]))
         self.assertFalse(bool(state.diagnostics["legacy_approach"][0]))
 
+        # A dropped apple resets the dwell counter before it can earn pickup.
+        state = ThreeStageMilestones.zeros(torch, worlds, torch.device("cpu"))
+        for step, holding in enumerate((True, True, True, False, True, True, True, True)):
+            result.diagnostics["grasped"] = torch.tensor([holding])
+            result.diagnostics["pick_success"] = torch.tensor([holding])
+            state = advance_three_stage_milestones(
+                state,
+                reset=reset,
+                low_dim=low_dim,
+                result=result,
+                physical_grasp=torch.tensor([holding]),
+                gripper_command=torch.tensor([0.0]),
+                previous_opening=torch.tensor([0.5]),
+                active_mask=torch.tensor([True]),
+                lift_hold_steps=4,
+            )
+            self.assertEqual(bool(state.picked_up[0]), step == 7)
+            self.assertEqual(bool(state.diagnostics["sustained_held_lift"][0]), step == 7)
+
         # The same geometry with an open hand and an unmoved object earns M1;
         # M2 remains ordered after it.
         low_dim.gripper_opening = torch.tensor([0.95])

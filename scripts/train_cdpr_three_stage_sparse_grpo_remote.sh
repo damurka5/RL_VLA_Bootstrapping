@@ -170,6 +170,9 @@ if failures:
     for failure in failures:
         print(f"[three-stage] REFUSING: {failure}", file=sys.stderr)
     raise SystemExit(2)
+if args.lab_hold_lift:
+    print("[three-stage] lab hold/lift: alternating contact and held groups; "
+          "four consecutive held actions above the pickup height")
 print("[three-stage] preflight clean; final_test is not selected by this runner")
 PYEOF
 
@@ -247,6 +250,7 @@ record = {"init_mode": mode, "checkpoint": str(pathlib.Path(checkpoint).resolve(
           "lora_updates_enabled": False}
 record["camera_dropout_per_view"] = float(os.environ.get("RLVLA_SMOLVLA_CAMERA_DROPOUT_PER_VIEW", "0"))
 record["camera_ablation_eval_only"] = os.environ.get("RLVLA_SMOLVLA_CAMERA_ABLATION_EVAL_ONLY") == "1"
+record["lab_hold_lift"] = os.environ.get("RLVLA_SMOLVLA_LAB_HOLD_LIFT") == "1"
 fixed_scene_xml = os.environ.get("RLVLA_CDPR_FIXED_SCENE_XML")
 if fixed_scene_xml:
     record["fixed_scene_xml"] = str(pathlib.Path(fixed_scene_xml).resolve())

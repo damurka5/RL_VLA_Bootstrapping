@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Mapping, Sequence
 
 from rl_vla_bootstrapping.simulation.cdpr_full_task_outcome import FullTaskOutcome
@@ -427,6 +427,7 @@ class ThreeStageMilestones:
     wrong_place: Any
     outcome: Any = None
     diagnostics: Any = None
+    held_lift_steps: Any = None
 
     @classmethod
     def zeros(cls, torch: Any, worlds: int, device: Any) -> "ThreeStageMilestones":
@@ -448,6 +449,7 @@ def advance_three_stage_milestones(
     approach_min_opening: float = 0.90,
     approach_max_object_displacement_m: float = 0.01,
     lift_height_m: float = 0.05,
+    lift_hold_steps: int = 1,
 ) -> ThreeStageMilestones:
     """Advance ordered, one-way task milestones from production diagnostics."""
 
@@ -470,7 +472,16 @@ def advance_three_stage_milestones(
     # the old open-hand gate. A real persistent grasp proves approach occurred.
     approached = state.approached | (active_mask & (near | grasped_now))
     held_lift = grasped_now & (result.diagnostics["target_lift"] >= float(lift_height_m))
-    picked_up = state.picked_up | (active_mask & held_lift)
+    held_lift_steps = state.held_lift_steps
+    pickup_now = held_lift
+    if lift_hold_steps > 1:
+        if held_lift_steps is None:
+            held_lift_steps = torch.zeros_like(active_mask, dtype=torch.int64)
+        held_lift_steps = torch.where(
+            active_mask & held_lift, held_lift_steps + 1, 0
+        )
+        pickup_now = held_lift_steps >= lift_hold_steps
+    picked_up = state.picked_up | (active_mask & pickup_now)
     release_in_progress = release_opening_over_goal(
         command=gripper_command,
         opening=low_dim.gripper_opening,
@@ -501,6 +512,8 @@ def advance_three_stage_milestones(
         "physical_held_lift": held_lift,
         "non_finite_ee": ~torch.isfinite(low_dim.ee_position).all(dim=-1),
     }
+    if lift_hold_steps > 1:
+        events["sustained_held_lift"] = pickup_now
     for name, event in events.items():
         diagnostics[name] = diagnostics.get(name, torch.zeros_like(active_mask)) | (active_mask & event)
     # Diagnostic counterfactual only. It never gates the actual task outcome.
@@ -529,20 +542,20 @@ def advance_three_stage_milestones(
     diagnostics["native"] = outcome.native
     diagnostics["strict"] = outcome.strict
     diagnostics["strict_without_legacy_approach"] = outcome.strict & ~legacy
-    # The strict outcome lifts on the task grasp at the configured pick height;
-    # M2 needs the physical grasp at lift_height_m. When those disagree, a
-    # strict success would carry pickup return 0 (negative advantage on a
-    # winning trajectory). Keep returns ordered: success implies its prefix.
+    # The standard task uses strict success to recover a missed pickup
+    # milestone. Hold/lift training requires the measured dwell explicitly.
     diagnostics["strict_without_pickup_milestone"] = (
         diagnostics.get("strict_without_pickup_milestone", torch.zeros_like(active_mask))
         | (outcome.strict & ~picked_up)
     )
-    picked_up = picked_up | outcome.strict
+    if lift_hold_steps == 1:
+        picked_up = picked_up | outcome.strict
     approached = approached | picked_up
     return ThreeStageMilestones(
         approached=approached, picked_up=picked_up, placed=outcome.strict,
         released=outcome.released, carry_slip=outcome.carry_slip,
         wrong_place=outcome.wrong_place, outcome=outcome, diagnostics=diagnostics,
+        held_lift_steps=held_lift_steps,
     )
 
 
@@ -3581,9 +3594,8 @@ class GroupedFullTaskSceneResetter:
     """GRPO resetter for manifest-backed, end-to-end ``put_into`` episodes.
 
     One verified manifest scene is selected per group and repeated for every
-    candidate, preserving GRPO's shared-start contract.  Unlike the historical
-    container curriculum this never moves the gripper onto the object, never
-    starts caught, and never rewrites the prompt at a stage boundary.
+    candidate. For pickup-focused training, each group starts at pad contact or
+    with a settled grip. The instruction stays the final placement instruction.
     """
 
     def __init__(
@@ -3597,6 +3609,7 @@ class GroupedFullTaskSceneResetter:
         rank: int,
         support_surface_z: float = 0.15,
         task_metadata: Mapping[str, Any] | None = None,
+        hold_lift_starts: bool = False,
     ) -> None:
         if not scenes:
             raise ValueError("The full-task GRPO scene split is empty.")
@@ -3606,6 +3619,12 @@ class GroupedFullTaskSceneResetter:
         self.horizon_decisions = max(1, int(horizon_decisions))
         self.base_seed = int(base_seed)
         self.rank = int(rank)
+        self.hold_lift_starts = bool(hold_lift_starts)
+        if self.hold_lift_starts and any(
+            scene.target.catalog != "robocasa_apple" or scene.destination != "plate"
+            for scene in self.scenes
+        ):
+            raise ValueError("Contact/held resets are calibrated for apple-to-plate scenes.")
         self.torch = backend.torch
         self.device = backend.device
         self._flat = FullTaskSceneResetter(
@@ -3651,13 +3670,26 @@ class GroupedFullTaskSceneResetter:
     ) -> BatchedReset:
         if allow_prelifted:
             raise ValueError("Full-task manifest episodes cannot start prelifted.")
-        del force_uncaught_container  # They are always uncaught by construction.
         group_scenes = self._group_scenes(update_index, round_index)
-        scenes = [
-            scene
-            for scene in group_scenes
-            for _ in range(int(self.layout.group_size))
-        ]
+        group_size = int(self.layout.group_size)
+        held_starts = None
+        if self.hold_lift_starts and not force_uncaught_container:
+            group_rows = self.torch.arange(len(group_scenes), device=self.device)
+            held_groups = (group_rows + self.rank + update_index + round_index) % 2 == 1
+            fitted = OBJECT_VARIANTS["robocasa_apple"].fitted_gripper_opening
+            # A small preload keeps the first pad contact through settling.
+            contact_opening = fitted - 0.01
+            held_opening = fitted - CAUGHT_START_GRIP_SQUEEZE
+            group_scenes = [
+                replace(
+                    scene,
+                    ee_xyz=(*scene.target.xy, scene.target.z + self._flat.pick_grasp_height_offset),
+                    gripper_opening=held_opening if held else contact_opening,
+                )
+                for scene, held in zip(group_scenes, held_groups.tolist())
+            ]
+            held_starts = held_groups.repeat_interleave(group_size)
+        scenes = [scene for scene in group_scenes for _ in range(group_size)]
         instruction_ids = [
             destination_instruction_id(scene.destination) for scene in scenes
         ]
@@ -3673,7 +3705,12 @@ class GroupedFullTaskSceneResetter:
             instruction_texts=instruction_texts,
             horizons=[self.horizon_decisions] * len(scenes),
         )
-        group_size = int(self.layout.group_size)
+        if held_starts is not None:
+            # Let the pads seat against the free-body apple before the policy
+            # receives its first observation. These are unscored reset steps.
+            zero_actions = self.torch.zeros((len(scenes), 5), device=self.device)
+            for _ in range(4):
+                self.backend.step(zero_actions, reset.grasp_eligible)
         group_rows = self.torch.arange(
             int(self.layout.groups_per_rank),
             dtype=self.torch.int64,
@@ -3696,6 +3733,30 @@ class GroupedFullTaskSceneResetter:
             low_dim.object_positions, reset.task_state.target_slots
         )
         reset.task_state.initial_target_positions.copy_(settled_target)
+        if held_starts is not None:
+            contacts = self.backend.finger_object_contact_metrics(reset.task_state.target_slots)
+            left_loaded = contacts.left_normal_force >= _GRASP_MIN_PAD_FORCE_N
+            right_loaded = contacts.right_normal_force >= _GRASP_MIN_PAD_FORCE_N
+            loaded = (
+                contacts.bilateral_contact & left_loaded & right_loaded
+                & (low_dim.gripper_opening < reset.task_state.release_threshold)
+            )
+            on_table = (
+                settled_target[:, 2] - reset.task_state.support_surface_z
+                - reset.target_rest_height
+            ).abs() < _GRASP_MIN_LIFT_M
+            touching = contacts.bilateral_contact | left_loaded | right_loaded
+            valid_start = self.torch.where(held_starts, loaded, touching) & on_table
+            if not bool(valid_start.all().item()):
+                invalid_contact = int((~valid_start & ~held_starts).sum().item())
+                invalid_held = int((~valid_start & held_starts).sum().item())
+                raise RuntimeError(
+                    f"Invalid lab reset on the tabletop: contact={invalid_contact}, held={invalid_held}."
+                )
+            reset.physical_grasp.copy_(held_starts)
+            reset.task_state.grasped.copy_(held_starts)
+            reset.task_state.ever_grasped.copy_(held_starts)
+            reset.bilateral_contact_steps.copy_(held_starts.to(self.torch.int64) * _GRASP_PERSISTENCE_STEPS)
         target_quaternion = low_dim.object_quaternions[
             world_rows, reset.task_state.target_slots
         ]
@@ -3723,7 +3784,7 @@ class GroupedFullTaskSceneResetter:
             group_target_catalog_ids=reset.group_target_catalog_ids[
                 ::group_size
             ].clone(),
-            prelifted=reset.prelifted,
+            prelifted=held_starts if held_starts is not None else reset.prelifted,
             aligned=reset.aligned,
             curriculum_goal_xyz=None,
         )
@@ -3848,6 +3909,7 @@ class RankLocalMJWarpGRPOCollector:
         three_stage_approach_min_opening: float = 0.90,
         three_stage_approach_max_object_displacement_m: float = 0.01,
         three_stage_lift_height_m: float = 0.05,
+        three_stage_lift_hold_steps: int = 1,
         three_stage_full_task_bonus: float = 0.0,
         three_stage_full_task_bonus_achieved_negative_scale: float = 1.0,
         min_group_reward_std: float = 0.0,
@@ -3889,6 +3951,7 @@ class RankLocalMJWarpGRPOCollector:
             three_stage_approach_max_object_displacement_m
         )
         self.three_stage_lift_height_m = float(three_stage_lift_height_m)
+        self.three_stage_lift_hold_steps = int(three_stage_lift_hold_steps)
         self.three_stage_full_task_bonus = float(three_stage_full_task_bonus)
         if self.three_stage_full_task_bonus < 0.0:
             raise ValueError("three_stage_full_task_bonus must be nonnegative.")
@@ -4164,6 +4227,8 @@ class RankLocalMJWarpGRPOCollector:
             (worlds,), dtype=torch.float32, device=self.device
         )
         three_stage = ThreeStageMilestones.zeros(torch, worlds, self.device)
+        if self.three_stage_lift_hold_steps > 1:
+            three_stage.approached.fill_(True)
         previous_opening = (
             self.backend.low_dim_observations().gripper_opening.clone()
         )
@@ -4733,6 +4798,7 @@ class RankLocalMJWarpGRPOCollector:
                             self.three_stage_approach_max_object_displacement_m
                         ),
                         lift_height_m=self.three_stage_lift_height_m,
+                        lift_hold_steps=self.three_stage_lift_hold_steps,
                     )
                     candidate_rewards.copy_(
                         three_stage.approached.to(dtype=torch.float32)
@@ -5117,6 +5183,11 @@ class RankLocalMJWarpGRPOCollector:
                     )
             three_stage_metrics.update(three_stage_count_metrics(three_stage, reset.task_state.instruction_ids))
             add_three_stage_rates(three_stage_metrics)
+            if self.three_stage_lift_hold_steps > 1:
+                sustained = three_stage.diagnostics["sustained_held_lift"]
+                for name, starts in (("contact", ~caught_at_reset), ("held", caught_at_reset)):
+                    three_stage_metrics[f"hold_lift/{name}_start_count"] = float(starts.sum().item())
+                    three_stage_metrics[f"hold_lift/{name}_sustained_count"] = float((starts & sustained).sum().item())
             three_stage_metrics["three_stage/cumulative_score_mean"] = float(
                 candidate_rewards.mean().item()
             )

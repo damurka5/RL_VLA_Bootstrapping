@@ -16,16 +16,21 @@ export CONFIG="$REPO_ROOT/configs/examples/cdpr_smolvla_three_stage_put_into_lat
 
 mode="${MODE:-dropout}"
 unset RLVLA_SMOLVLA_THREE_STAGE_STAGE_LOSS_WEIGHTS RLVLA_SMOLVLA_CAMERA_ABLATION_EVAL_ONLY
+unset RLVLA_SMOLVLA_LAB_HOLD_LIFT
 case "$mode" in
   baseline) dropout=0 ;;
   dropout) dropout="${CAMERA_DROPOUT_PER_VIEW:-0.20}" ;;
   pickup)
     dropout="${CAMERA_DROPOUT_PER_VIEW:-0}"
     export RLVLA_SMOLVLA_THREE_STAGE_STAGE_LOSS_WEIGHTS=0.15,0.70,0.15 ;;
+  hold_lift)
+    dropout=0
+    export RLVLA_SMOLVLA_LAB_HOLD_LIFT=1
+    export RLVLA_SMOLVLA_THREE_STAGE_STAGE_LOSS_WEIGHTS=0,0.80,0.20 ;;
   evaluate)
     dropout=0
     export RLVLA_SMOLVLA_CAMERA_ABLATION_EVAL_ONLY=1 ;;
-  *) printf 'MODE must be baseline, dropout, pickup, or evaluate.\n' >&2; exit 2 ;;
+  *) printf 'MODE must be baseline, dropout, pickup, hold_lift, or evaluate.\n' >&2; exit 2 ;;
 esac
 export RLVLA_SMOLVLA_CAMERA_DROPOUT_PER_VIEW="$dropout"
 export RUN_LABEL="${RUN_LABEL:-lab_20261218_$mode}"

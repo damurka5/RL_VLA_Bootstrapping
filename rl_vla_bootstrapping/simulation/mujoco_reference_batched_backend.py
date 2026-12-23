@@ -337,9 +337,6 @@ class MujocoReferenceBatchedBackend(CDPRSimulatorBackend):
                 if world >= self.worlds_per_rank:
                     break
                 target = self.sims[world]
-                target.data.qpos[:] = source.data.qpos
-                target.data.qvel[:] = source.data.qvel
-                target.data.ctrl[:] = source.data.ctrl
                 target.model.geom_dataid[:] = source.model.geom_dataid
                 target.model.geom_size[:] = source.model.geom_size
                 target.model.geom_pos[:] = source.model.geom_pos
@@ -351,6 +348,10 @@ class MujocoReferenceBatchedBackend(CDPRSimulatorBackend):
                 target.model.body_mass[:] = source.model.body_mass
                 target.model.body_inertia[:] = source.model.body_inertia
                 self.mj.mj_setConst(target.model, target.data)
+                # mj_setConst uses the model's reference pose as scratch state.
+                target.data.qpos[:] = source.data.qpos
+                target.data.qvel[:] = source.data.qvel
+                target.data.ctrl[:] = source.data.ctrl
                 self.mj.mj_forward(target.model, target.data)
                 target.target_pos = np.asarray(source.target_pos, dtype=float).copy()
                 self._controller_target[world] = self._controller_target[base]
